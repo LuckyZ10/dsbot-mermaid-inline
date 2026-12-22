@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Mermaid Inline 插件预览与自测</title>
+<style>
+  :root {
+    --bt-line: #e2e8f0; --bt-card: #ffffff; --bt-ink: #0f172a; --bt-ink-2: #475569;
+    --bt-ink-3: #94a3b8; --bt-sidebar: #f8fafc; --bt-hover: #f1f5f9; --bt-active: #dbeafe;
+    --bt-accent: #2563eb; --bt-danger: #dc2626; --bt-font: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  body { margin: 0; padding: 20px; background: #f8fafc; color: var(--bt-ink); font-family: var(--bt-font); }
+  h1 { font-size: 19px; margin: 0 0 6px; }
+  .sub { color: var(--bt-ink-2); font-size: 13px; margin-bottom: 16px; }
+  table { border-collapse: collapse; width: 100%; background: #fff; margin-bottom: 20px; font-size: 12px; border: 1px solid var(--bt-line); }
+  th, td { border: 1px solid var(--bt-line); padding: 6px 10px; text-align: left; }
+  th { background: var(--bt-sidebar); }
+  .pass { color: #059669; font-weight: 700; }
+  .fail { color: #dc2626; font-weight: 700; }
+  .card { background: #fff; border: 1px solid var(--bt-line); border-radius: 10px; margin-bottom: 18px; overflow: hidden; }
+  .card-bar { display: flex; justify-content: space-between; align-items: center; padding: 7px 12px; background: #f8fafc; border-bottom: 1px solid var(--bt-line); font-size: 13px; font-weight: 600; }
+  .card-body { padding: 10px; }
+  button.m { appearance: none; border: 1px solid var(--bt-line); background: #fff; border-radius: 6px; padding: 3px 10px; margin-left: 4px; cursor: pointer; font-size: 12px; }
+  button.m.on { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Mermaid Inline 可视化插件 · 实时预览与自动自测</h1>
+<div class="sub">直接调用插件 <code>index.js</code> 中的离线 Mermaid 13 ESM 引擎与彩色走线渲染器（无任何外网 CDN 请求）。鼠标移到任意一条线上试试：该线加粗置顶、首尾节点高亮、其余线变淡，底部显示「源节点 → 目标节点」。</div>
+
+<h2 style="font-size:15px;">自动自测结果</h2>
+<table id="test-table">
+  <thead><tr><th>检查项</th><th>结果</th><th>详情</th></tr></thead>
+  <tbody><tr><td colspan="3">运行中…</td></tr></tbody>
+</table>
+
+<div id="cards"></div>
+
+<script type="module">
+import { PLUGIN_STYLE, PALETTE, renderMermaidSvg, decorateDiagramSvg } from './index.js'
+
+const style = document.createElement('style')
+style.textContent = PLUGIN_STYLE
+document.head.appendChild(style)
+
+const demos = [
+  {
+    title: '示例 1：a-share-lab 产线主架构（多分叉 / 多汇交）',
+    code: `flowchart LR
+  USER["用户：定方向 / 拍板"] --> PIE["Chief · 00 PIE"]
+  GEN["Genesis 孵化"] -. 新站方案 .-> PIE
+  ATLAS["Atlas 基线档案"] --> PIE
+  PIE --> H["01 Hermes 采集"]
+  PIE --> A["02 Aletheia 质检"]
+  PIE --> P["03 Pythia 信号"]
+  PIE --> T["04 Tyche 成交"]
+  PIE --> N["05 Nemesis 复盘"]
+  H --> C1["C1 行情快照"] --> A
+  A --> C2["C2 已校验分钟线"] --> P
+  C2 --> T
+  P --> C3["C3 信号"] --> T
+  C3 --> N
+  T --> C4["C4 账本"] --> N
+  N --> C5["C5 复盘汇总"] --> PIE
+  ARG["Argus 独立验收"] -->|PASS| PIE
+  PIE --> D["Daedalus AMHS"] --> WEB["Web 前端"]
+  H & A --> D
+  PIE -. 卡壳送样 .-> EXT["Oracle / Titan 外部顾问"]`,
+  },
+  {
+    title: '示例 2：故意交叉密集流（测试交叉线颜色分离与悬停追踪）',
+    code: `flowchart LR
+  A1["甲一"] --> B3["乙三"]
+  A2["甲二"] --> B1["乙一"]
+  A3["甲三"] --> B4["乙四"]
+  A4["甲四"] --> B2["乙二"]
+  A5["甲五"] --> B5["乙五"]
+  B1 --> C3["丙三"]
+  B2 --> C1["丙一"]
+  B3 --> C5["丙五"]
+  B4 --> C2["丙二"]
+  B5 --> C4["丙四"]
+  C1 --> D2["丁二"]
+  C2 --> D5["丁五"]
+  C3 --> D1["丁一"]
+  C4 --> D3["丁三"]
+  C5 --> D4["丁四"]
+  D1 --> Z["汇总结点"]
+  D2 --> Z
+  D3 --> Z
+  D4 --> Z
+  D5 --> Z`,
+  },
+  {
+    title: '示例 3：非流程图兼容（sequenceDiagram 时序图）',
+    code: `sequenceDiagram
+  participant P as PIE
+  participant S as 01 采集站
+  participant Q as Argus 验收
+  P->>S: 下发任务单(文件白名单)
+  S-->>P: 提交分支与测试结果
+  P->>Q: 请求独立验收
+  Q-->>P: PASS / HOLD`,
+  },
+]
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+function buildCard(demo) {
+  const card = document.createElement('div')
+  card.className = 'card'
+  const bar = document.createElement('div')
+  bar.className = 'card-bar'
+  const title = document.createElement('span')
+  title.textContent = demo.title
+  const ctrl = document.createElement('div')
+  const mkBtn = (label, onClick) => {
+    const b = document.createElement('button')
+    b.className = 'm'
+    b.textContent = label
+    b.onclick = onClick
+    ctrl.appendChild(b)
+    return b
+  }
+  const body = document.createElement('div')
+  body.className = 'card-body'
+
+  let view = 'diagram'
+  let colorize = true
+  let deco = null
+  let vp = null, canvas = null
+  let tr = { k: 1, x: 0, y: 0, w: 800, h: 400 }
+
+  const render = async () => {
+    if (view === 'source') {
+      body.innerHTML = ''
+      const pre = document.createElement('pre')
+      pre.style.margin = '0'
+      pre.style.whiteSpace = 'pre-wrap'
+      pre.textContent = demo.code
+      body.appendChild(pre)
+      return
+    }
+    body.innerHTML = '<div class="mmv-center">渲染中…</div>'
+    const svgMarkup = await renderMermaidSvg(demo.code, { dark: false, curve: 'linear' })
+    body.innerHTML = ''
+    vp = document.createElement('div')
+    vp.className = 'mmv-viewport'
+    canvas = document.createElement('div')
+    canvas.className = 'mmv-canvas'
+    canvas.innerHTML = svgMarkup
+    vp.appendChild(canvas)
+    const hint = document.createElement('div')
+    hint.className = 'mmv-hint'
+    hint.textContent = '悬停连线看走向 · 拖拽平移 · Ctrl+滚轮缩放'
+    body.append(vp, hint)
+
+    const svg = canvas.querySelector('svg')
+    const vb = svg.viewBox.baseVal
+    tr = { k: 1, x: 0, y: 0, w: vb && vb.width ? vb.width : 800, h: vb && vb.height ? vb.height : 400 }
+    svg.style.width = tr.w + 'px'
+    svg.style.height = tr.h + 'px'
+
+    deco?.dispose()
+    deco = decorateDiagramSvg(svg, { colorize })
+    deco.setTraceCallback(info => {
+      hint.textContent = info
+        ? `连线 #${info.index}（${info.src || '?'} → ${info.dst || '?'}）`
+        : '悬停连线看走向 · 拖拽平移 · Ctrl+滚轮缩放'
+    })
+    const fit = () => {
+      const w = vp.clientWidth || 800
+      const k = Math.min(1.8, Math.max(0.2, (w - 32) / tr.w))
+      tr.k = k; tr.x = Math.max(12, (w - tr.w * k) / 2); tr.y = 12
+      canvas.style.transform = `translate(${tr.x}px, ${tr.y}px) scale(${tr.k})`
+      vp.style.height = Math.max(160, Math.min(560, tr.h * k + 24)) + 'px'
+    }
+    requestAnimationFrame(fit)
+
+    let drag = null
+    vp.addEventListener('pointerdown', e => { drag = { sx: e.clientX, sy: e.clientY, x: tr.x, y: tr.y }; vp.setPointerCapture(e.pointerId) })
+    vp.addEventListener('pointermove', e => {
+      if (!drag) return
+      tr.x = drag.x + (e.clientX - drag.sx)
+      tr.y = drag.y + (e.clientY - drag.sy)
+      canvas.style.transform = `translate(${tr.x}px, ${tr.y}px) scale(${tr.k})`
+    })
+    vp.addEventListener('pointerup', () => { drag = null })
+
+    demo._debug = { svg, deco, getCanvas: () => canvas }
+  }
+
+  mkBtn('图表', () => { view = 'diagram'; render() }).classList.add('on')
+  const srcBtn = mkBtn('源码', (e) => { view = 'source'; render() })
+  ctrl.children[0].onclick = () => { view = 'diagram'; srcBtn.classList.remove('on'); ctrl.children[0].classList.add('on'); render() }
+  srcBtn.onclick = () => { view = 'source'; ctrl.children[0].classList.remove('on'); srcBtn.classList.add('on'); render() }
+  mkBtn('彩色走线开关', () => { colorize = !colorize; deco?.setColorize(colorize) })
+
+  bar.append(title, ctrl)
+  card.append(bar, body)
+  document.getElementById('cards').appendChild(card)
+  return render()
+}
+
+const renders = demos.map(buildCard)
+await Promise.all(renders)
+
+const results = []
+function check(name, ok, detail) { results.push({ name, ok, detail }) }
+
+await sleep(300)
+const d1 = demos[0]._debug
+const d2 = demos[1]._debug
+const d3 = demos[2]._debug
+
+check('Mermaid 13 离线 ESM 加载并渲染 SVG', Boolean(d1.svg && d2.svg && d3.svg), `示例1节点 ${d1.svg.querySelectorAll('g.node').length} 个`)
+
+const p2 = Array.from(d2.svg.querySelectorAll('g.flowchart-link')).map(g => g.querySelector('path:not(.marker)')).filter(Boolean)
+const strokes = new Set(p2.map(p => p.style.stroke))
+check('交叉连线逐条分配不同颜色', p2.length >= 15 && strokes.size >= 10, `共 ${p2.length} 条连线，${strokes.size} 种颜色`)
+
+const coloredArrows = p2.filter(p => {
+  const g = p.closest('g.flowchart-link')
+  const mkInline = g && g.querySelector('path.marker')
+  if (mkInline) return mkInline.getAttribute('fill') === p.style.stroke || mkInline.style.fill === p.style.stroke
+  const m = /url\(#([^)]+)\)/.exec(p.getAttribute('marker-end') || '')
+  if (!m) return false
+  const mk = Array.from(d2.svg.querySelectorAll('marker')).find(x => x.id === m[1])
+  if (!mk) return false
+  const shape = mk.querySelector('path, polygon')
+  return shape && shape.getAttribute('fill') === p.style.stroke
+})
+check('箭头颜色跟随各自连线颜色', coloredArrows.length === p2.length, `${coloredArrows.length}/${p2.length} 个箭头同色`)
+
+const hits = d2.svg.querySelectorAll('.mmv-hit-group path')
+hits[0].dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }))
+await sleep(50)
+const dimCount = p2.filter(p => p.style.opacity === '0.16').length
+check('悬停单条线时其余线淡出、当前线加粗', dimCount === p2.length - 1 && p2[0].style.opacity === '1', `淡出 ${dimCount}/${p2.length - 1} 条`)
+hits[0].dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }))
+await sleep(50)
+check('离开连线后恢复全部显示', p2.every(p => p.style.opacity === '1'), `透明度全部为 1：${p2.every(p => p.style.opacity === '1')}`)
+
+d1.deco.setColorize(false)
+await sleep(30)
+const d1Lines = Array.from(d1.svg.querySelectorAll('g.flowchart-link')).map(g => g.querySelector('path:not(.marker)')).filter(Boolean)
+const restored = d1Lines.length > 0 && d1Lines.every(p => !p.style.stroke)
+d1.deco.setColorize(true)
+check('彩色走线开关可一键切回 Mermaid 默认配色', restored, `恢复默认成功：${restored}`)
+
+let errCaught = false
+try { await renderMermaidSvg('flowchart TD\n  A --> [broken syntax (', {}) } catch { errCaught = true }
+check('错误语法安全抛错（由插件回退到原代码块）', errCaught, '异常已被捕获，无页面崩溃')
+
+const tbody = document.querySelector('#test-table tbody')
+tbody.innerHTML = ''
+results.forEach(r => {
+  const tr = document.createElement('tr')
+  tr.innerHTML = `<td>${r.name}</td><td class="${r.ok ? 'pass' : 'fail'}">${r.ok ? 'PASS' : 'FAIL'}</td><td>${r.detail}</td>`
+  tbody.appendChild(tr)
+})
+window.__MMV_SELFTEST__ = results
+window.__MMV_ALL_PASS__ = results.every(r => r.ok)
+</script>
+</body>
+</html>
