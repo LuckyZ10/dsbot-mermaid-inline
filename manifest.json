@@ -1,0 +1,7 @@
+{
+  "id": "mermaid-inline",
+  "name": "Mermaid 可视化（彩色走线）",
+  "version": "0.1.0",
+  "entry": "./index.js",
+  "inject": ["react"]
+}
