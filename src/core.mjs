@@ -610,20 +610,48 @@ export function apply(ctx) {
   const STREAM_MIN_LINES = 2
   const STREAM_FAIL_STREAK_LIMIT = 3   // 流式中连续失败 3 次即熔断为源码（防反复 parse 拖死主线程）
 
+  // 末行「半截边」判定：只有当边符号之后**没有任何节点 token**（允许空白）时才算半截。
+  // 必须保留 `A --> B["x"]`、`B --> C[yy]`、`B-->>C: 回复`、`A --> B` 等完整行
+  //（Argus 实证：旧正则要求边符号后紧接无空格 token，导致所有带空格的完整边被误删）。
+  const EDGE_OP_RE = /(--?>?|-\.+>?|==>?|-\(?|-\)\?|:\s*$)/
+  function isDanglingEdgeLine(line) {
+    const t = line.trim()
+    if (!t) return false
+    // 从右往左找最后一个边运算符（支持 --> --- -.-> ==> --o --x -( )- 等 Mermaid 边语法），
+    // 看它后面是否只剩空白或单个未闭合竖线。
+    const ops = ['--o', '--x', '<-->', '<-->', '-->', '---', '-.->', '==>', '<==', '--', '-.', '==', '-(', ')-', ':']
+    // 逐个候选位置：找 t 中最后一次出现任一 op，取其后的尾部
+    let bestIdx = -1, bestLen = 0
+    for (const op of ops) {
+      let i = t.lastIndexOf(op)
+      while (i !== -1) {
+        // 只认「前面是空白或行首」的 op（避免把节点名里的 '-' 当边）
+        const prev = i === 0 ? ' ' : t[i - 1]
+        if (prev === ' ' || prev === '\t' || i === 0) {
+          if (i > bestIdx || (i === bestIdx && op.length > bestLen)) { bestIdx = i; bestLen = op.length }
+          break
+        }
+        i = t.lastIndexOf(op, i - 1)
+      }
+    }
+    if (bestIdx === -1) return false
+    const after = t.slice(bestIdx + bestLen)
+    const a = after.trim()
+    return a === '' || a === '|' || a === '||'
+  }
+
   function completeForStream(code) {
-    // 只做最保守的补全：补齐未闭合的引号/方括号/圆括号，并删掉末尾以连字符结尾的半截边；不改动已写内容。
+    // 只做最保守的补全：补齐未闭合的引号/方括号/圆括号，并删掉末尾确实半截的边行；不改动已写内容。
     let s = code
     if ((s.match(/"/g) || []).length % 2 === 1) s += '"'
     const ob = (s.match(/\[/g) || []).length, cb = (s.match(/\]/g) || []).length
     if (ob > cb) s += ']'.repeat(ob - cb)
     const op = (s.match(/\(/g) || []).length, cp = (s.match(/\)/g) || []).length
     if (op > cp) s += ')'.repeat(op - cp)
-    // 最后一行若是半条边（如 "A --" / "A -->|"），整行先不画
     const lines = s.split('\n')
     const last = lines[lines.length - 1]
-    if (/(--|-\.|==>|-\(|-->)/.test(last) && !/[-.>|)]\s*[A-Za-z0-9_\[\("']+\s*$/.test(last.trim())) {
-      lines.pop()
-    }
+    // 仅当末行含边符号且其后没有节点 token 时才视为半截并暂时不画
+    if (EDGE_OP_RE.test(last) && isDanglingEdgeLine(last)) lines.pop()
     return lines.join('\n')
   }
 
@@ -684,7 +712,14 @@ export function apply(ctx) {
           if (isLive) {
             const mermaid = await loadMermaid()
             const parsed = await mermaid.parse(source).catch(() => false)
-            if (parsed === false) return  // 语法尚不完整：保留上一帧
+            if (parsed === false) {
+              // 语法尚不完整：保留上一帧；但 parse 失败也计入熔断，避免乱码流永不回退（Argus 实证）
+              if (myGen === genRef.current) {
+                failStreakRef.current += 1
+                if (failStreakRef.current >= STREAM_FAIL_STREAK_LIMIT) setBroken(true)
+              }
+              return
+            }
           }
           if (!isLive) setState(prev => ({ ...prev, status: 'loading', svg: prev.svg, error: '' }))
           const svg = await renderMermaidSvg(source, { dark, curve })  // 自带临时节点清理 + 超时 + 消毒

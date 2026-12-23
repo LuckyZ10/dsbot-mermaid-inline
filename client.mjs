@@ -1217,6 +1217,31 @@ var __MMV_BUNDLE_MOD = (() => {
     const STREAM_DEBOUNCE_MS = 250;
     const STREAM_MIN_LINES = 2;
     const STREAM_FAIL_STREAK_LIMIT = 3;
+    const EDGE_OP_RE = /(--?>?|-\.+>?|==>?|-\(?|-\)\?|:\s*$)/;
+    function isDanglingEdgeLine(line) {
+      const t = line.trim();
+      if (!t) return false;
+      const ops = ["--o", "--x", "<-->", "<-->", "-->", "---", "-.->", "==>", "<==", "--", "-.", "==", "-(", ")-", ":"];
+      let bestIdx = -1, bestLen = 0;
+      for (const op of ops) {
+        let i = t.lastIndexOf(op);
+        while (i !== -1) {
+          const prev = i === 0 ? " " : t[i - 1];
+          if (prev === " " || prev === "	" || i === 0) {
+            if (i > bestIdx || i === bestIdx && op.length > bestLen) {
+              bestIdx = i;
+              bestLen = op.length;
+            }
+            break;
+          }
+          i = t.lastIndexOf(op, i - 1);
+        }
+      }
+      if (bestIdx === -1) return false;
+      const after = t.slice(bestIdx + bestLen);
+      const a = after.trim();
+      return a === "" || a === "|" || a === "||";
+    }
     function completeForStream(code) {
       let s = code;
       if ((s.match(/"/g) || []).length % 2 === 1) s += '"';
@@ -1226,9 +1251,7 @@ var __MMV_BUNDLE_MOD = (() => {
       if (op > cp) s += ")".repeat(op - cp);
       const lines = s.split("\n");
       const last = lines[lines.length - 1];
-      if (/(--|-\.|==>|-\(|-->)/.test(last) && !/[-.>|)]\s*[A-Za-z0-9_\[\("']+\s*$/.test(last.trim())) {
-        lines.pop();
-      }
+      if (EDGE_OP_RE.test(last) && isDanglingEdgeLine(last)) lines.pop();
       return lines.join("\n");
     }
     function MermaidFence({ code, streaming, useDocumentPortal, children }) {
@@ -1286,7 +1309,13 @@ var __MMV_BUNDLE_MOD = (() => {
             if (isLive) {
               const mermaid = await loadMermaid();
               const parsed = await mermaid.parse(source).catch(() => false);
-              if (parsed === false) return;
+              if (parsed === false) {
+                if (myGen === genRef.current) {
+                  failStreakRef.current += 1;
+                  if (failStreakRef.current >= STREAM_FAIL_STREAK_LIMIT) setBroken(true);
+                }
+                return;
+              }
             }
             if (!isLive) setState((prev2) => ({ ...prev2, status: "loading", svg: prev2.svg, error: "" }));
             const svg = await renderMermaidSvg(source, { dark, curve });
