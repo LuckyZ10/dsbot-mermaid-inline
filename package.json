@@ -1,0 +1,45 @@
+{
+  "name": "dsbot-mermaid-inline",
+  "version": "1.0.0",
+  "description": "Offline interactive Mermaid 13 renderer for DS Bot chat with multi-color edge tracing, hover/pin highlight, curve switch, zoom/pan, fullscreen and SVG export.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "ds-bot",
+    "deepseek-harness",
+    "dsh-plugin",
+    "mermaid",
+    "diagram"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
+  }
+}

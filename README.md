@@ -1,42 +1,40 @@
-# Mermaid Inline · DS Bot 聊天内可视化插件
+# dsbot-mermaid-inline · DS Bot Mermaid 正式平台插件
 
-把 DS Bot 聊天气泡里的 ```` ```mermaid ```` 代码块直接渲染成交互图（类似 ChatGPT 网页端的 Mermaid 体验），并针对**线条交叉**做可读性优化。完全离线内嵌 `mermaid@13.0.0` ESM 引擎，零外网 CDN 请求。
+把 DS Bot 聊天里的 ```` ```mermaid ```` 代码块直接渲染成漂亮的交互图：**彩色分色走线、交叉线追踪（悬停高亮 / 点击锁定）、折线/曲线/阶梯三种走线切换、缩放平移、全屏查看、导出带颜色的 SVG**。画图引擎 `mermaid@13.0.0` 完整内嵌在本地包里，**完全离线、不访问外网**。
 
-- 开源协议：本插件代码采用 [MIT License](./LICENSE)；内嵌的 Mermaid 亦采用 MIT 协议（版权归属见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）。
+![效果预览](docs/preview.png)
 
-## 功能
+本包是正式的 DS Bot Bundle 插件（含 `package.json` + `cordis.patch.yml` + `client.mjs`），不再是需要手工往隐藏目录拷文件的草稿界面插件：在任何安装了 DS Bot 的电脑上，都可以通过安装包或目录一键安装。
 
-| 功能 | 说明 |
+## 一、在别的电脑 / 同事的 DS Bot 上安装（三步）
+
+### 方式 A：用现成安装包（推荐，零命令）
+1. 下载仓库 `release/` 目录下的安装包 `dsbot-mermaid-inline-1.0.0.tgz`（或者下载整个仓库压缩包解压后，直接使用根目录这个含 `package.json` 的文件夹）。
+2. 在 DS Bot 按 `Ctrl + K` 搜索 `Plugins`（或点侧边栏 **Settings → Plugins**），找到 **Plugins / Bundles** 的「添加插件 / Add plugin」入口，选择刚下载的 `.tgz` 安装包（或选择解压后含 `package.json` 的那个目录）。
+3. 按界面提示点确认/允许（DS Bot 的安全确认机制）；若提示需要重启生效就重启一次 DS Bot。
+
+### 方式 B：从代码仓库安装
+- 内网仓库（公司内网可直接访问）：克隆 `http://192.168.1.145/Yilin.Zhang/dsbot-mermaid-inline.git` 后在「Add plugin」里选克隆下来的目录（根目录直接含 `package.json`）；或在支持从 Git 地址安装的界面直接填该地址。
+- 外仓仓库（外网备用）：`https://github.com/LuckyZ10/dsbot-mermaid-inline`（`v1.0.0` 发布页也附 `.tgz` 安装包一键下载）。
+
+> **切换前重要提醒**：如果你这台电脑以前装过旧版的 Window 界面插件「Mermaid 可视化（彩色走线）」（在 `ui-plugins` 目录下那种）或者旧的 `@local/mermaid-fence` 插件，**请先在 `Settings → Plugins` 里把旧的停用/移除（或删除旧目录后点 Reload），再启用本正式插件**，避免两个渲染器同时挂同一个 `mermaid` 代码块。
+
+## 二、日常使用说明
+
+| 你想做什么 | 怎么操作 |
 | --- | --- |
-| 聊天内嵌渲染 | 挂接官方插槽 `conversation.chat.markdown.fence`（`key: 'mermaid'`），直接在聊天气泡内出图 |
-| 图表 / 源码切换 | 顶部一键切回宿主原生代码块（语法高亮、复制按钮保留） |
-| 彩色走线（默认开） | 每条连线自动分配 12 色高区分度色板，**箭头与线同色**；工具栏可一键关回默认配色 |
-| 交叉线追踪 | 鼠标悬停某条线（16px 隐形加宽热区）：该线加粗置顶、首尾节点同色高亮、其余线淡至 16%，底栏显示「源节点 → 目标节点」；单击连线固定高亮，再点取消 |
-| 走线样式切换 | 折线（清晰，默认）/ 平滑曲线 / 正交阶梯 三种曲线可选 |
-| 缩放与平移 | 自动适应宽度；拖拽平移；`Ctrl + 滚轮` 缩放（普通滚轮照常滚动聊天） |
-| 全屏与导出 | 全屏画布查看（Esc 关闭）；导出当前**已上色**的 SVG |
-| 安全与容错 | `securityLevel: 'strict'` 防 XSS；流式输出中先显示源码，结束后渲染；语法错误自动回退到原代码块并显示错误原因；宿主 `FenceLayerBoundary` 二次兜底 |
+| 看某条线从哪来到哪去 | 鼠标移到那条线附近（16px 加宽热区很好指），这条线加粗置顶、首尾节点同色亮起、其余线变淡；底栏显示「源节点 → 目标节点」 |
+| 固定住一条线的追踪高亮 | 单击那条线固定；再点一次取消固定 |
+| 关掉彩色、恢复默认配色 | 点顶部工具栏「彩色走线：开/关」 |
+| 换走线形状 | 顶部下拉框选「折线（清晰）/ 平滑曲线 / 正交阶梯」 |
+| 放大看细节 | 按住 `Ctrl` 滚轮缩放；鼠标拖拽平移；点「适应」自动适应宽度（不按 Ctrl 的普通滚轮照常滚动聊天记录） |
+| 全屏看图 | 点「⛶ 全屏」，按 `Esc` 或点空白处关闭 |
+| 拿走图片放报告里 | 点「SVG」下载当前**已经上色**的矢量图，放大不糊 |
+| 看原始 Mermaid 代码/复制 | 点顶部「源码」切回原生代码块 |
 
-## 安装
+## 三、开发者构建与自测
 
-DS Bot 规定插件目录由用户控制、本地 ESM 插件必须经用户点击 **Approve**（按内容哈希校验）。因此复制文件和点击批准这两步需要**用户本人**操作。
-
-### 方式 A：git clone + 界面复制（公开仓库推荐）
-1. 克隆本仓库：
-   ```bash
-   git clone https://github.com/LuckyZ10/dsbot-mermaid-inline.git
-   ```
-2. 在 DS Bot 按 **`Ctrl + K`** 搜索 **`Window plugins`** 进入插件设置页（或从侧边栏 Settings 中打开 Plugins）。
-3. 在 **Window plugins** 一栏点 **`Open folder`** 打开 `ui-plugins` 目录，把刚克隆下来的整个仓库文件夹 **`mermaid-inline`**（即 `dsbot-mermaid-inline` 这个外层文件夹，内含 `manifest.json`、`index.js`、`vendor/`；若文件夹名是 `dsbot-mermaid-inline` 可直接复制，只要其根目录下直接有 `manifest.json` 和 `index.js` 即可，也可重命名为 `mermaid-inline`）复制进去。
-4. 回到 **Settings → Plugins**，点 **`Reload`**，找到 **「Mermaid 可视化（彩色走线）」**，点 **`Approve`**。点完立即生效，无需重启 DS Bot。
-
-> 目录结构要求：插件清单必须在 `ui-plugins/<任意目录名>/manifest.json` 这一层（即 `ui-plugins/mermaid-inline/manifest.json`），不要再多套一层子目录。
-
-### 方式 B：一键脚本复制（本地已下载插件文件夹时）
-在文件资源管理器里双击本目录的 `install.cmd`（会自动复制到 `%DSH_HOME%\ui-plugins\mermaid-inline`，未设 `DSH_HOME` 时用 `%USERPROFILE%\.ds-bot\ui-plugins\mermaid-inline`；也可命令行传参 `install.cmd "<你的 ui-plugins 目录>"`），然后回到 **Settings → Plugins → Reload → Approve**。
-
-> 若后续修改了 `index.js` 等插件文件，文件哈希变化需要重新点一次 Reload + Approve（DS Bot 官方安全机制）。
-
-## 本地预览与自测
-
-用任意本地静态服务器把本目录跑起来（例如 `python -m http.server`），浏览器打开 `preview.html`。页面会自动运行 7 项断言并在表格里显示 PASS / FAIL，同时展示 3 张示例图（产线架构、密集交叉流、时序图）供交互体验。
+- 源码结构：`src/core.mjs`（纯渲染核心）+ `src/bundle-entry.mjs`（Bundle 桥接适配），由 `scripts/build.mjs` 把离线 UMD 引擎打包成单文件 `client.mjs`（无 `import.meta`、无外部动态分包请求）。
+- 构建命令：`MMV_ESBUILD_DIR=<含 esbuild 的 node_modules 路径> node scripts/build.mjs`（构建后自动跑 `node --check` 与跨进程明文校验）。
+- 包契约测试：`node --test tests/package.test.mjs`。
+- 开源协议：MIT（`LICENSE`），内嵌 Mermaid 亦为 MIT（`THIRD_PARTY_NOTICES.md`）。

@@ -1,0 +1,4 @@
+- insert:
+    - id: mermaid-inline
+      name: 'dsbot-mermaid-inline'
+      config: {}

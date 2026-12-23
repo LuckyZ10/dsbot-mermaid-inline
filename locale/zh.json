@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Mermaid 可视化（彩色走线）",
+    "description": "把聊天里的 mermaid 代码块画成可交互图：多色连线、悬停/点击追踪走线、三种折线样式切换、滚轮缩放平移、全屏与导出 SVG。引擎本地打包，完全离线。",
+    "detail": "docs/DETAIL.md"
+  }
+}
