@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Mermaid Interactive (Color Trace)",
+    "description": "Renders mermaid fences offline with color-coded edges, hover/pin tracing, curve styles, zoom/pan, fullscreen and SVG export.",
+    "detail": "docs/DETAIL.md"
+  }
+}
