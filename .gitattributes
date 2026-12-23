@@ -1,0 +1,4 @@
+# Deterministic build artifacts must keep LF so tgz/blob/byte comparisons stay exact
+client.mjs text eol=lf
+release/*.tgz binary
+*.mjs text eol=lf
