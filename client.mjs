@@ -1,4 +1,4 @@
-/* dsbot-mermaid-inline v1.0.0 — offline Mermaid 13 + interactive multi-color trace renderer
+/* dsbot-mermaid-inline v1.0.1 — offline Mermaid 13 + interactive multi-color trace renderer, streaming live-render
  * Bundle client entry for DS Bot (DeepSeek Harness dsh.client).
  */
 /*!
