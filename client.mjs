@@ -956,16 +956,50 @@ var __MMV_BUNDLE_MOD = (() => {
       }
     };
   }
-  async function renderMermaidSvg(code, { dark = false, curve = "linear", mermaidUrl } = {}) {
-    const mermaid = await loadMermaid(mermaidUrl);
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme: dark ? "dark" : "default",
-      fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
-      flowchart: { htmlLabels: true, nodeSpacing: 42, rankSpacing: 60, curve, padding: 8, useMaxWidth: false },
-      themeVariables: { fontSize: "14px" }
+  var MERMAID_MAX_SOURCE_BYTES = 24 * 1024;
+  var MAX_RENDER_MS = 8e3;
+  var mermaidInitKey = "";
+  var SVG_ALLOWED_HREF = /^(#|https?:\/\/|mailto:)/i;
+  var EVENT_ATTR_RE = /^on/i;
+  function sanitizeSvgMarkup(svgMarkup) {
+    if (typeof document === "undefined" || !svgMarkup) return svgMarkup;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = svgMarkup;
+    tpl.content.querySelectorAll('script, object, embed, iframe, link[rel="stylesheet"], base').forEach((el) => el.remove());
+    tpl.content.querySelectorAll("*").forEach((el) => {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (EVENT_ATTR_RE.test(name)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if ((name === "href" || name === "xlink:href") && !SVG_ALLOWED_HREF.test(attr.value.trim())) el.removeAttribute(attr.name);
+        if (name === "src" && !/^data:image\//i.test(attr.value.trim())) el.removeAttribute(attr.name);
+        if (name === "style" && /url\(\s*['"]?https?:/i.test(attr.value)) el.removeAttribute(attr.name);
+      }
     });
+    const svg = tpl.content.querySelector("svg");
+    return svg ? svg.outerHTML : svgMarkup;
+  }
+  async function renderMermaidSvg(code, { dark = false, curve = "linear", mermaidUrl } = {}) {
+    if (typeof code !== "string" || code.length > MERMAID_MAX_SOURCE_BYTES) {
+      throw new Error(`Mermaid \u6E90\u7801\u8D85\u8FC7 ${MERMAID_MAX_SOURCE_BYTES} \u5B57\u8282\u4E0A\u9650\uFF0C\u5DF2\u62D2\u7EDD\u6E32\u67D3`);
+    }
+    const mermaid = await loadMermaid(mermaidUrl);
+    const initKey = `${dark ? "d" : "l"}|${curve}`;
+    if (mermaidInitKey !== initKey) {
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        maxTextSize: 2e5,
+        theme: dark ? "dark" : "default",
+        fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+        // htmlLabels:true 是彩色走线标签的功能依赖；安全由 strict + sanitizeSvgMarkup 兜底，不关闭。
+        flowchart: { htmlLabels: true, nodeSpacing: 42, rankSpacing: 60, curve, padding: 8, useMaxWidth: false },
+        themeVariables: { fontSize: "14px" }
+      });
+      mermaidInitKey = initKey;
+    }
     const id = `mmv-diagram-${++seq}-${Math.random().toString(36).slice(2, 7)}`;
     const cleanupStray = () => {
       if (typeof document === "undefined") return;
@@ -975,11 +1009,22 @@ var __MMV_BUNDLE_MOD = (() => {
       }
     };
     const holder = document.createElement("div");
+    const withTimeout = (p, ms) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Mermaid \u6E32\u67D3\u8D85\u65F6")), ms);
+      p.then((v) => {
+        clearTimeout(t);
+        resolve(v);
+      }, (e) => {
+        clearTimeout(t);
+        reject(e);
+      });
+    });
     try {
       const parsed = await mermaid.parse(code);
       if (parsed === false) throw new Error("Mermaid \u8BED\u6CD5\u6821\u9A8C\u672A\u901A\u8FC7");
-      const result = await mermaid.render(id, code, holder);
-      const svgMarkup = result && result.svg ? result.svg : holder.innerHTML;
+      const result = await withTimeout(mermaid.render(id, code, holder), MAX_RENDER_MS);
+      const rawMarkup = result && result.svg ? result.svg : holder.innerHTML;
+      const svgMarkup = sanitizeSvgMarkup(rawMarkup);
       if (!svgMarkup || !svgMarkup.includes("<svg")) throw new Error("Mermaid \u672A\u4EA7\u51FA SVG");
       return svgMarkup;
     } finally {
@@ -1171,6 +1216,7 @@ var __MMV_BUNDLE_MOD = (() => {
     }
     const STREAM_DEBOUNCE_MS = 250;
     const STREAM_MIN_LINES = 2;
+    const STREAM_FAIL_STREAK_LIMIT = 3;
     function completeForStream(code) {
       let s = code;
       if ((s.match(/"/g) || []).length % 2 === 1) s += '"';
@@ -1202,7 +1248,11 @@ var __MMV_BUNDLE_MOD = (() => {
       const stateRef = useRef(state);
       stateRef.current = state;
       const streamTickRef = useRef(0);
+      const genRef = useRef(0);
+      const inflightRef = useRef(null);
+      const failStreakRef = useRef(0);
       const [streamingLive, setStreamingLive] = useState(false);
+      const [broken, setBroken] = useState(false);
       useEffect(() => {
         if (!code || !code.trim()) {
           setState({ status: "idle", svg: "", error: "" });
@@ -1214,23 +1264,48 @@ var __MMV_BUNDLE_MOD = (() => {
           setStreamingLive(true);
           if (code.trim().split("\n").length < STREAM_MIN_LINES) return void 0;
         }
+        if (failStreakRef.current >= STREAM_FAIL_STREAK_LIMIT) {
+          if (!broken) setBroken(true);
+          return void 0;
+        }
+        const myGen = ++genRef.current;
         const run = async () => {
+          if (myGen !== genRef.current) return;
           const source = isLive ? completeForStream(code) : code;
           if (!source.trim()) return;
           if (lastRenderRef.current === source && stateRef.current.svg) return;
+          const prev = inflightRef.current;
+          let release;
+          const gate = new Promise((r) => {
+            release = r;
+          });
+          inflightRef.current = gate;
           try {
-            const mermaid = await loadMermaid();
+            if (prev) await prev;
+            if (myGen !== genRef.current) return;
             if (isLive) {
+              const mermaid = await loadMermaid();
               const parsed = await mermaid.parse(source).catch(() => false);
               if (parsed === false) return;
             }
-            if (!isLive) setState((prev) => ({ ...prev, status: "loading", svg: prev.svg, error: "" }));
+            if (!isLive) setState((prev2) => ({ ...prev2, status: "loading", svg: prev2.svg, error: "" }));
             const svg = await renderMermaidSvg(source, { dark, curve });
+            if (myGen !== genRef.current) return;
             lastRenderRef.current = source;
+            failStreakRef.current = 0;
             streamTickRef.current += 1;
             setState({ status: "ok", svg, error: "" });
           } catch (err) {
-            if (!isLive) setState({ status: "error", svg: "", error: err?.message || String(err) });
+            if (myGen !== genRef.current) return;
+            failStreakRef.current += 1;
+            if (isLive) {
+              if (failStreakRef.current >= STREAM_FAIL_STREAK_LIMIT) setBroken(true);
+            } else {
+              setState({ status: "error", svg: "", error: err?.message || String(err) });
+            }
+          } finally {
+            release();
+            if (inflightRef.current === gate) inflightRef.current = null;
           }
         };
         let timer;
@@ -1248,8 +1323,9 @@ var __MMV_BUNDLE_MOD = (() => {
         }
         return () => {
           clearTimeout(timer);
+          if (myGen === genRef.current) genRef.current += 1;
         };
-      }, [code, streaming, dark, curve]);
+      }, [code, streaming, dark, curve, broken]);
       useEffect(() => {
         if (!streaming) setStreamingLive(false);
       }, [streaming]);
@@ -1263,6 +1339,22 @@ var __MMV_BUNDLE_MOD = (() => {
       }, [fullscreen]);
       const nativeCode = h("div", { className: "mmv-native-code" }, children);
       if (!code || !code.trim()) return children || null;
+      if (broken || code.length > MERMAID_MAX_SOURCE_BYTES) {
+        return h(
+          "div",
+          { className: "mmv-root", "data-testid": "mmv-fallback-source" },
+          h(
+            "div",
+            { className: "mmv-bar" },
+            h(
+              "span",
+              { className: "mmv-btn", style: { cursor: "default" } },
+              code.length > MERMAID_MAX_SOURCE_BYTES ? "Mermaid \xB7 \u6E90\u7801\u8FC7\u957F\uFF0C\u6309\u6E90\u7801\u663E\u793A" : "Mermaid \xB7 \u5B9E\u65F6\u6E32\u67D3\u5DF2\u6682\u505C\uFF0C\u6309\u6E90\u7801\u663E\u793A"
+            )
+          ),
+          nativeCode
+        );
+      }
       if (view === "source") {
         return h(
           "div",

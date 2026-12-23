@@ -355,16 +355,52 @@ export function decorateDiagramSvg(svg, initial = { colorize: true }) {
   }
 }
 
-export async function renderMermaidSvg(code, { dark = false, curve = 'linear', mermaidUrl } = {}) {
-  const mermaid = await loadMermaid(mermaidUrl)
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: 'strict',
-    theme: dark ? 'dark' : 'default',
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
-    flowchart: { htmlLabels: true, nodeSpacing: 42, rankSpacing: 60, curve, padding: 8, useMaxWidth: false },
-    themeVariables: { fontSize: '14px' },
+// ---- 硬防护（流式实时渲染下的稳定性与安全预算）----
+export const MERMAID_MAX_SOURCE_BYTES = 24 * 1024   // 源码硬预算：超限直接拒绝，不进 parse/render
+const MAX_RENDER_MS = 8000                           // 单次渲染超时：超时按失败处理，避免卡死主线程
+let mermaidInitKey = ''                              // 全局单次 initialize：安全配置只按 (dark,curve) 变化时重设，避免每次挂载互踩
+const SVG_ALLOWED_HREF = /^(#|https?:\/\/|mailto:)/i
+const EVENT_ATTR_RE = /^on/i
+
+export function sanitizeSvgMarkup(svgMarkup) {
+  // 输出白名单消毒：securityLevel:'strict' 之外再加一道——剥 script、事件属性、非安全 href、外链 img。
+  // 注意：保留 foreignObject（htmlLabels:true 是彩色走线标签的功能依赖，Mermaid 在 strict 下已净化其内容）。
+  if (typeof document === 'undefined' || !svgMarkup) return svgMarkup
+  const tpl = document.createElement('template')
+  tpl.innerHTML = svgMarkup
+  tpl.content.querySelectorAll('script, object, embed, iframe, link[rel="stylesheet"], base').forEach(el => el.remove())
+  tpl.content.querySelectorAll('*').forEach(el => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase()
+      if (EVENT_ATTR_RE.test(name)) { el.removeAttribute(attr.name); continue }
+      if ((name === 'href' || name === 'xlink:href') && !SVG_ALLOWED_HREF.test(attr.value.trim())) el.removeAttribute(attr.name)
+      if (name === 'src' && !/^data:image\//i.test(attr.value.trim())) el.removeAttribute(attr.name)
+      if (name === 'style' && /url\(\s*['"]?https?:/i.test(attr.value)) el.removeAttribute(attr.name)
+    }
   })
+  const svg = tpl.content.querySelector('svg')
+  return svg ? svg.outerHTML : svgMarkup
+}
+
+export async function renderMermaidSvg(code, { dark = false, curve = 'linear', mermaidUrl } = {}) {
+  if (typeof code !== 'string' || code.length > MERMAID_MAX_SOURCE_BYTES) {
+    throw new Error(`Mermaid 源码超过 ${MERMAID_MAX_SOURCE_BYTES} 字节上限，已拒绝渲染`)
+  }
+  const mermaid = await loadMermaid(mermaidUrl)
+  const initKey = `${dark ? 'd' : 'l'}|${curve}`
+  if (mermaidInitKey !== initKey) {
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      maxTextSize: 200000,
+      theme: dark ? 'dark' : 'default',
+      fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+      // htmlLabels:true 是彩色走线标签的功能依赖；安全由 strict + sanitizeSvgMarkup 兜底，不关闭。
+      flowchart: { htmlLabels: true, nodeSpacing: 42, rankSpacing: 60, curve, padding: 8, useMaxWidth: false },
+      themeVariables: { fontSize: '14px' },
+    })
+    mermaidInitKey = initKey
+  }
   const id = `mmv-diagram-${++seq}-${Math.random().toString(36).slice(2, 7)}`
   const cleanupStray = () => {
     if (typeof document === 'undefined') return
@@ -374,11 +410,16 @@ export async function renderMermaidSvg(code, { dark = false, curve = 'linear', m
     }
   }
   const holder = document.createElement('div')
+  const withTimeout = (p, ms) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Mermaid 渲染超时')), ms)
+    p.then(v => { clearTimeout(t); resolve(v) }, e => { clearTimeout(t); reject(e) })
+  })
   try {
     const parsed = await mermaid.parse(code)
     if (parsed === false) throw new Error('Mermaid 语法校验未通过')
-    const result = await mermaid.render(id, code, holder)
-    const svgMarkup = result && result.svg ? result.svg : holder.innerHTML
+    const result = await withTimeout(mermaid.render(id, code, holder), MAX_RENDER_MS)
+    const rawMarkup = result && result.svg ? result.svg : holder.innerHTML
+    const svgMarkup = sanitizeSvgMarkup(rawMarkup)
     if (!svgMarkup || !svgMarkup.includes('<svg')) throw new Error('Mermaid 未产出 SVG')
     return svgMarkup
   } finally {
@@ -567,6 +608,7 @@ export function apply(ctx) {
   // 失败保留上一帧成功 SVG（叠加呼吸态与实时源码），成功则无缝替换；流式结束做最终精确渲染。
   const STREAM_DEBOUNCE_MS = 250
   const STREAM_MIN_LINES = 2
+  const STREAM_FAIL_STREAK_LIMIT = 3   // 流式中连续失败 3 次即熔断为源码（防反复 parse 拖死主线程）
 
   function completeForStream(code) {
     // 只做最保守的补全：补齐未闭合的引号/方括号/圆括号，并删掉末尾以连字符结尾的半截边；不改动已写内容。
@@ -600,7 +642,11 @@ export function apply(ctx) {
     const stateRef = useRef(state)     // 供异步闭包读取最新 state
     stateRef.current = state
     const streamTickRef = useRef(0)
+    const genRef = useRef(0)           // generation：每次新一轮渲染 +1，在途结果若已过期则丢弃（避免乱序回写）
+    const inflightRef = useRef(null)   // 单飞：同一时刻只允许一个 render 在途，新请求排队等它结束
+    const failStreakRef = useRef(0)    // 连续失败计数：达到阈值熔断为源码，避免流式反复 parse 打死主线程
     const [streamingLive, setStreamingLive] = useState(false)
+    const [broken, setBroken] = useState(false)
 
     useEffect(() => {
       if (!code || !code.trim()) {
@@ -613,27 +659,51 @@ export function apply(ctx) {
         setStreamingLive(true)
         if (code.trim().split('\n').length < STREAM_MIN_LINES) return undefined
       }
+      if (failStreakRef.current >= STREAM_FAIL_STREAK_LIMIT) {
+        if (!broken) setBroken(true)
+        return undefined
+      }
+      const myGen = ++genRef.current
 
       // 流式：节流（非防抖）——距上次尝试不足 STREAM_DEBOUNCE_MS 则安排一个到点必触发的定时器，
       // 不因新 chunk 不断被清除（防抖在真实 token 间隔下会永远不触发）。
       // 非流式：固定 180ms 防抖（原行为不变）。
       const run = async () => {
+        if (myGen !== genRef.current) return  // 已有更新一轮请求：本轮作废
         const source = isLive ? completeForStream(code) : code
         if (!source.trim()) return
         if (lastRenderRef.current === source && stateRef.current.svg) return
+        // 单飞：等上一个在途 render 结束后再开始（串行，避免并发 render 互踩 mermaid 全局状态）
+        const prev = inflightRef.current
+        let release
+        const gate = new Promise(r => { release = r })
+        inflightRef.current = gate
         try {
-          const mermaid = await loadMermaid()
+          if (prev) await prev
+          if (myGen !== genRef.current) return
           if (isLive) {
+            const mermaid = await loadMermaid()
             const parsed = await mermaid.parse(source).catch(() => false)
             if (parsed === false) return  // 语法尚不完整：保留上一帧
           }
           if (!isLive) setState(prev => ({ ...prev, status: 'loading', svg: prev.svg, error: '' }))
-          const svg = await renderMermaidSvg(source, { dark, curve })  // 自带临时节点清理
+          const svg = await renderMermaidSvg(source, { dark, curve })  // 自带临时节点清理 + 超时 + 消毒
+          if (myGen !== genRef.current) return
           lastRenderRef.current = source
+          failStreakRef.current = 0
           streamTickRef.current += 1
           setState({ status: 'ok', svg, error: '' })
         } catch (err) {
-          if (!isLive) setState({ status: 'error', svg: '', error: err?.message || String(err) })
+          if (myGen !== genRef.current) return
+          failStreakRef.current += 1
+          if (isLive) {
+            if (failStreakRef.current >= STREAM_FAIL_STREAK_LIMIT) setBroken(true)  // 熔断：流式中静默回退源码
+          } else {
+            setState({ status: 'error', svg: '', error: err?.message || String(err) })
+          }
+        } finally {
+          release()
+          if (inflightRef.current === gate) inflightRef.current = null
         }
       }
 
@@ -645,8 +715,8 @@ export function apply(ctx) {
       } else {
         timer = setTimeout(() => { void run() }, 180)
       }
-      return () => { clearTimeout(timer) }
-    }, [code, streaming, dark, curve])
+      return () => { clearTimeout(timer); if (myGen === genRef.current) genRef.current += 1 }
+    }, [code, streaming, dark, curve, broken])
 
     // 流式结束：关闭 live 态（最终渲染由上面的 effect 以 streaming=false 再跑一次精确版）
     useEffect(() => {
@@ -663,6 +733,15 @@ export function apply(ctx) {
     const nativeCode = h('div', { className: 'mmv-native-code' }, children)
 
     if (!code || !code.trim()) return children || null
+
+    // 流式熔断 / 源码超限：直接回退源码（不显示错误噪音，用户仍可看原代码）
+    if (broken || code.length > MERMAID_MAX_SOURCE_BYTES) {
+      return h('div', { className: 'mmv-root', 'data-testid': 'mmv-fallback-source' },
+        h('div', { className: 'mmv-bar' },
+          h('span', { className: 'mmv-btn', style: { cursor: 'default' } },
+            code.length > MERMAID_MAX_SOURCE_BYTES ? 'Mermaid · 源码过长，按源码显示' : 'Mermaid · 实时渲染已暂停，按源码显示')),
+        nativeCode)
+    }
 
     if (view === 'source') {
       return h('div', { className: 'mmv-root' },
