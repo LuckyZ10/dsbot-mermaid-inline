@@ -1,6 +1,6 @@
 {
   "name": "dsbot-mermaid-inline",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Offline interactive Mermaid 13 renderer for DS Bot chat with multi-color edge tracing, hover/pin highlight, curve switch, zoom/pan, fullscreen and SVG export.",
   "type": "module",
   "main": "./index.js",

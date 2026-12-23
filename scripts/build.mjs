@@ -35,7 +35,7 @@ if (!appCode.includes('conversation.chat.markdown.fence')) {
   throw new Error('bundle code missing target slot')
 }
 
-const header = `/* dsbot-mermaid-inline v1.0.0 — offline Mermaid 13 + interactive multi-color trace renderer\n * Bundle client entry for DS Bot (DeepSeek Harness dsh.client).\n */\n`
+const header = `/* dsbot-mermaid-inline v1.0.1 — offline Mermaid 13 + interactive multi-color trace renderer, streaming live-render\n * Bundle client entry for DS Bot (DeepSeek Harness dsh.client).\n */\n`
 const out = `${header}${umd}\n;window.__ModuleLoader__.load({\n  id: 'dsbot-mermaid-inline',\n  factory(require) {\n    'use strict';\n${appCode}\n    return __MMV_BUNDLE_MOD;\n  },\n});\n`
 
 const outPath = path.join(root, 'client.mjs')
