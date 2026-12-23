@@ -33,6 +33,12 @@ export const PLUGIN_STYLE = `
 .mmv-overlay-inner .mmv-root { flex: 1; margin: 0; border: none; border-radius: 0; display: flex; flex-direction: column; }
 .mmv-overlay-inner .mmv-viewport { flex: 1; height: auto; max-height: none; }
 .mmv-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.mmv-root.is-streaming .mmv-viewport { opacity: 0.92; }
+.mmv-root.is-streaming .mmv-viewport::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 2px dashed var(--bt-accent, #2563eb); border-radius: 8px; opacity: .55; animation: mmv-breathe 1.4s ease-in-out infinite; }
+@keyframes mmv-breathe { 0%,100% { opacity: .25; } 50% { opacity: .7; } }
+.mmv-stream-src { border-top: 1px solid var(--bt-line, #e2e8f0); font-size: 12px; }
+.mmv-stream-src summary { cursor: pointer; padding: 5px 10px; color: var(--bt-ink-3, #94a3b8); user-select: none; }
+.mmv-stream-src[open] summary { color: var(--bt-ink-2, #475569); }
 `
 
 let mermaidPromise = null
@@ -557,6 +563,28 @@ export function apply(ctx) {
     )
   }
 
+  // 流式实时渲染：流式期间每 ~250ms 节流尝试一次「容错补全 → parse → render」，
+  // 失败保留上一帧成功 SVG（叠加呼吸态与实时源码），成功则无缝替换；流式结束做最终精确渲染。
+  const STREAM_DEBOUNCE_MS = 250
+  const STREAM_MIN_LINES = 2
+
+  function completeForStream(code) {
+    // 只做最保守的补全：补齐未闭合的引号/方括号/圆括号，并删掉末尾以连字符结尾的半截边；不改动已写内容。
+    let s = code
+    if ((s.match(/"/g) || []).length % 2 === 1) s += '"'
+    const ob = (s.match(/\[/g) || []).length, cb = (s.match(/\]/g) || []).length
+    if (ob > cb) s += ']'.repeat(ob - cb)
+    const op = (s.match(/\(/g) || []).length, cp = (s.match(/\)/g) || []).length
+    if (op > cp) s += ')'.repeat(op - cp)
+    // 最后一行若是半条边（如 "A --" / "A -->|"），整行先不画
+    const lines = s.split('\n')
+    const last = lines[lines.length - 1]
+    if (/(--|-\.|==>|-\(|-->)/.test(last) && !/[-.>|)]\s*[A-Za-z0-9_\[\("']+\s*$/.test(last.trim())) {
+      lines.pop()
+    }
+    return lines.join('\n')
+  }
+
   function MermaidFence({ code, streaming, useDocumentPortal, children }) {
     const [view, setView] = useState('diagram')
     const [colorize, setColorize] = useState(true)
@@ -567,25 +595,63 @@ export function apply(ctx) {
     const holderGetterRef = useRef(null)
     const registerApi = useCallback((getter) => { holderGetterRef.current = getter }, [])
     const dark = isDarkTheme()
+    const lastRenderRef = useRef('')   // 上次成功渲染所用的源码（避免重复渲染同一内容）
+    const lastAttemptRef = useRef(0)   // 上次流式渲染尝试时刻（节流基准）
+    const stateRef = useRef(state)     // 供异步闭包读取最新 state
+    stateRef.current = state
+    const streamTickRef = useRef(0)
+    const [streamingLive, setStreamingLive] = useState(false)
 
     useEffect(() => {
-      if (streaming || !code || !code.trim()) {
+      if (!code || !code.trim()) {
         setState({ status: 'idle', svg: '', error: '' })
+        lastRenderRef.current = ''
         return undefined
       }
-      let alive = true
-      const timer = setTimeout(async () => {
-        if (!alive) return
-        setState(prev => ({ ...prev, status: 'loading', svg: prev.svg, error: '' }))
+      const isLive = Boolean(streaming)
+      if (isLive) {
+        setStreamingLive(true)
+        if (code.trim().split('\n').length < STREAM_MIN_LINES) return undefined
+      }
+
+      // 流式：节流（非防抖）——距上次尝试不足 STREAM_DEBOUNCE_MS 则安排一个到点必触发的定时器，
+      // 不因新 chunk 不断被清除（防抖在真实 token 间隔下会永远不触发）。
+      // 非流式：固定 180ms 防抖（原行为不变）。
+      const run = async () => {
+        const source = isLive ? completeForStream(code) : code
+        if (!source.trim()) return
+        if (lastRenderRef.current === source && stateRef.current.svg) return
         try {
-          const svg = await renderMermaidSvg(code, { dark, curve })
-          if (alive) setState({ status: 'ok', svg, error: '' })
+          const mermaid = await loadMermaid()
+          if (isLive) {
+            const parsed = await mermaid.parse(source).catch(() => false)
+            if (parsed === false) return  // 语法尚不完整：保留上一帧
+          }
+          if (!isLive) setState(prev => ({ ...prev, status: 'loading', svg: prev.svg, error: '' }))
+          const svg = await renderMermaidSvg(source, { dark, curve })  // 自带临时节点清理
+          lastRenderRef.current = source
+          streamTickRef.current += 1
+          setState({ status: 'ok', svg, error: '' })
         } catch (err) {
-          if (alive) setState({ status: 'error', svg: '', error: err?.message || String(err) })
+          if (!isLive) setState({ status: 'error', svg: '', error: err?.message || String(err) })
         }
-      }, 180)
-      return () => { alive = false; clearTimeout(timer) }
+      }
+
+      let timer
+      if (isLive) {
+        const since = Date.now() - lastAttemptRef.current
+        const wait = Math.max(0, STREAM_DEBOUNCE_MS - since)
+        timer = setTimeout(() => { lastAttemptRef.current = Date.now(); void run() }, wait)
+      } else {
+        timer = setTimeout(() => { void run() }, 180)
+      }
+      return () => { clearTimeout(timer) }
     }, [code, streaming, dark, curve])
+
+    // 流式结束：关闭 live 态（最终渲染由上面的 effect 以 streaming=false 再跑一次精确版）
+    useEffect(() => {
+      if (!streaming) setStreamingLive(false)
+    }, [streaming])
 
     useEffect(() => {
       if (!fullscreen) return undefined
@@ -595,8 +661,6 @@ export function apply(ctx) {
     }, [fullscreen])
 
     const nativeCode = h('div', { className: 'mmv-native-code' }, children)
-
-    if (streaming) return children || null
 
     if (!code || !code.trim()) return children || null
 
@@ -639,6 +703,23 @@ export function apply(ctx) {
           title: fullscreen ? '退出全屏（Esc）' : '全屏查看',
           onClick: () => setFullscreen(v => !v),
         }, fullscreen ? '✕ 关闭' : '⛶ 全屏')))
+
+    // 流式实时：已有成功帧 → 显示图（呼吸态）+ 可展开实时源码；尚无成功帧 → 显示实时源码 + 加载提示
+    if (streaming) {
+      if (!state.svg) {
+        return h('div', { className: 'mmv-root is-streaming', 'data-testid': 'mmv-streaming-wait' },
+          h('div', { className: 'mmv-bar' },
+            h('span', { className: 'mmv-btn is-on', style: { cursor: 'default' } }, 'Mermaid · 正在接收…'),
+            h('span', { style: { fontSize: 11, color: 'var(--bt-ink-3, #94a3b8)' } }, '实时渲染中')),
+          nativeCode)
+      }
+      return h('div', { className: 'mmv-root is-streaming', 'data-testid': 'mmv-streaming-live' },
+        bar,
+        h(DiagramCanvas, { svgMarkup: state.svg, colorize, fitKey: fitKey + streamTickRef.current, expanded: false, registerApi }),
+        h('details', { className: 'mmv-stream-src' },
+          h('summary', null, '实时源码'),
+          nativeCode))
+    }
 
     let body
     if ((state.status === 'loading' || state.status === 'idle') && !state.svg) {

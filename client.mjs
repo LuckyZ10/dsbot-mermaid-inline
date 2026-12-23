@@ -611,6 +611,12 @@ var __MMV_BUNDLE_MOD = (() => {
 .mmv-overlay-inner .mmv-root { flex: 1; margin: 0; border: none; border-radius: 0; display: flex; flex-direction: column; }
 .mmv-overlay-inner .mmv-viewport { flex: 1; height: auto; max-height: none; }
 .mmv-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.mmv-root.is-streaming .mmv-viewport { opacity: 0.92; }
+.mmv-root.is-streaming .mmv-viewport::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 2px dashed var(--bt-accent, #2563eb); border-radius: 8px; opacity: .55; animation: mmv-breathe 1.4s ease-in-out infinite; }
+@keyframes mmv-breathe { 0%,100% { opacity: .25; } 50% { opacity: .7; } }
+.mmv-stream-src { border-top: 1px solid var(--bt-line, #e2e8f0); font-size: 12px; }
+.mmv-stream-src summary { cursor: pointer; padding: 5px 10px; color: var(--bt-ink-3, #94a3b8); user-select: none; }
+.mmv-stream-src[open] summary { color: var(--bt-ink-2, #475569); }
 `;
   var mermaidPromise = null;
   var customEngineLoader = null;
@@ -1163,6 +1169,22 @@ var __MMV_BUNDLE_MOD = (() => {
         )
       );
     }
+    const STREAM_DEBOUNCE_MS = 250;
+    const STREAM_MIN_LINES = 2;
+    function completeForStream(code) {
+      let s = code;
+      if ((s.match(/"/g) || []).length % 2 === 1) s += '"';
+      const ob = (s.match(/\[/g) || []).length, cb = (s.match(/\]/g) || []).length;
+      if (ob > cb) s += "]".repeat(ob - cb);
+      const op = (s.match(/\(/g) || []).length, cp = (s.match(/\)/g) || []).length;
+      if (op > cp) s += ")".repeat(op - cp);
+      const lines = s.split("\n");
+      const last = lines[lines.length - 1];
+      if (/(--|-\.|==>|-\(|-->)/.test(last) && !/[-.>|)]\s*[A-Za-z0-9_\[\("']+\s*$/.test(last.trim())) {
+        lines.pop();
+      }
+      return lines.join("\n");
+    }
     function MermaidFence({ code, streaming, useDocumentPortal, children }) {
       const [view, setView] = useState("diagram");
       const [colorize, setColorize] = useState(true);
@@ -1175,27 +1197,62 @@ var __MMV_BUNDLE_MOD = (() => {
         holderGetterRef.current = getter;
       }, []);
       const dark = isDarkTheme();
+      const lastRenderRef = useRef("");
+      const lastAttemptRef = useRef(0);
+      const stateRef = useRef(state);
+      stateRef.current = state;
+      const streamTickRef = useRef(0);
+      const [streamingLive, setStreamingLive] = useState(false);
       useEffect(() => {
-        if (streaming || !code || !code.trim()) {
+        if (!code || !code.trim()) {
           setState({ status: "idle", svg: "", error: "" });
+          lastRenderRef.current = "";
           return void 0;
         }
-        let alive = true;
-        const timer = setTimeout(async () => {
-          if (!alive) return;
-          setState((prev) => ({ ...prev, status: "loading", svg: prev.svg, error: "" }));
+        const isLive = Boolean(streaming);
+        if (isLive) {
+          setStreamingLive(true);
+          if (code.trim().split("\n").length < STREAM_MIN_LINES) return void 0;
+        }
+        const run = async () => {
+          const source = isLive ? completeForStream(code) : code;
+          if (!source.trim()) return;
+          if (lastRenderRef.current === source && stateRef.current.svg) return;
           try {
-            const svg = await renderMermaidSvg(code, { dark, curve });
-            if (alive) setState({ status: "ok", svg, error: "" });
+            const mermaid = await loadMermaid();
+            if (isLive) {
+              const parsed = await mermaid.parse(source).catch(() => false);
+              if (parsed === false) return;
+            }
+            if (!isLive) setState((prev) => ({ ...prev, status: "loading", svg: prev.svg, error: "" }));
+            const svg = await renderMermaidSvg(source, { dark, curve });
+            lastRenderRef.current = source;
+            streamTickRef.current += 1;
+            setState({ status: "ok", svg, error: "" });
           } catch (err) {
-            if (alive) setState({ status: "error", svg: "", error: err?.message || String(err) });
+            if (!isLive) setState({ status: "error", svg: "", error: err?.message || String(err) });
           }
-        }, 180);
+        };
+        let timer;
+        if (isLive) {
+          const since = Date.now() - lastAttemptRef.current;
+          const wait = Math.max(0, STREAM_DEBOUNCE_MS - since);
+          timer = setTimeout(() => {
+            lastAttemptRef.current = Date.now();
+            void run();
+          }, wait);
+        } else {
+          timer = setTimeout(() => {
+            void run();
+          }, 180);
+        }
         return () => {
-          alive = false;
           clearTimeout(timer);
         };
       }, [code, streaming, dark, curve]);
+      useEffect(() => {
+        if (!streaming) setStreamingLive(false);
+      }, [streaming]);
       useEffect(() => {
         if (!fullscreen) return void 0;
         const onKey = (e) => {
@@ -1205,7 +1262,6 @@ var __MMV_BUNDLE_MOD = (() => {
         return () => document.removeEventListener("keydown", onKey);
       }, [fullscreen]);
       const nativeCode = h("div", { className: "mmv-native-code" }, children);
-      if (streaming) return children || null;
       if (!code || !code.trim()) return children || null;
       if (view === "source") {
         return h(
@@ -1275,6 +1331,33 @@ var __MMV_BUNDLE_MOD = (() => {
           }, fullscreen ? "\u2715 \u5173\u95ED" : "\u26F6 \u5168\u5C4F")
         )
       );
+      if (streaming) {
+        if (!state.svg) {
+          return h(
+            "div",
+            { className: "mmv-root is-streaming", "data-testid": "mmv-streaming-wait" },
+            h(
+              "div",
+              { className: "mmv-bar" },
+              h("span", { className: "mmv-btn is-on", style: { cursor: "default" } }, "Mermaid \xB7 \u6B63\u5728\u63A5\u6536\u2026"),
+              h("span", { style: { fontSize: 11, color: "var(--bt-ink-3, #94a3b8)" } }, "\u5B9E\u65F6\u6E32\u67D3\u4E2D")
+            ),
+            nativeCode
+          );
+        }
+        return h(
+          "div",
+          { className: "mmv-root is-streaming", "data-testid": "mmv-streaming-live" },
+          bar,
+          h(DiagramCanvas, { svgMarkup: state.svg, colorize, fitKey: fitKey + streamTickRef.current, expanded: false, registerApi }),
+          h(
+            "details",
+            { className: "mmv-stream-src" },
+            h("summary", null, "\u5B9E\u65F6\u6E90\u7801"),
+            nativeCode
+          )
+        );
+      }
       let body;
       if ((state.status === "loading" || state.status === "idle") && !state.svg) {
         body = h("div", { className: "mmv-center" }, "\u6B63\u5728\u6E32\u67D3\u56FE\u8868\u2026");
