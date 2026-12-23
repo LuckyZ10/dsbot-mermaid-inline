@@ -2,6 +2,8 @@
 
 把 DS Bot 聊天里的 ```` ```mermaid ```` 代码块直接渲染成漂亮的交互图：**彩色分色走线、交叉线追踪（悬停高亮 / 点击锁定）、折线/曲线/阶梯三种走线切换、缩放平移、全屏查看、导出带颜色的 SVG**。画图引擎 `mermaid@13.0.0` 完整内嵌在本地包里，**完全离线、不访问外网**。
 
+**v1.0.1 新增：流式实时渲染** —— 模型边写边画，图随消息流实时长出来（不用等整段写完再闪成图）；语法还没写完时保留上一帧、不闪代码块。
+
 ![效果预览](docs/preview.png)
 
 本包是正式的 DS Bot Bundle 插件（含 `package.json` + `cordis.patch.yml` + `client.mjs`），不再是需要手工往隐藏目录拷文件的草稿界面插件：在任何安装了 DS Bot 的电脑上，都可以通过安装包或目录一键安装。
@@ -9,7 +11,7 @@
 ## 一、在别的电脑 / 同事的 DS Bot 上安装（三步）
 
 ### 方式 A：用现成安装包（推荐，零命令）
-1. 下载仓库 `release/` 目录下的安装包 `dsbot-mermaid-inline-1.0.0.tgz`（或者下载整个仓库压缩包解压后，直接使用根目录这个含 `package.json` 的文件夹）。
+1. 下载本仓库 **Releases** 页的 `dsbot-mermaid-inline-1.0.1.tgz`（或仓库 `release/` 目录下的同名文件；也可以下载整个仓库压缩包解压后，直接使用根目录这个含 `package.json` 的文件夹）。
 2. 在 DS Bot 按 `Ctrl + K` 搜索 `Plugins`（或点侧边栏 **Settings → Plugins**），找到 **Plugins / Bundles** 的「添加插件 / Add plugin」入口，选择刚下载的 `.tgz` 安装包（或选择解压后含 `package.json` 的那个目录）。
 3. 按界面提示点确认/允许（DS Bot 的安全确认机制）；若提示需要重启生效就重启一次 DS Bot。
 
